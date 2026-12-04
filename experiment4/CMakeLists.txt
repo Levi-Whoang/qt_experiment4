@@ -14,3 +14,4 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network)
 
 add_subdirectory(ChatServer)
 add_subdirectory(ChatClient)
+add_subdirectory(tests)
