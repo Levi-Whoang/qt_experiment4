@@ -1,21 +1,35 @@
 #include "mainwindow.h"
+#include "chatserver.h"
 #include "ui_mainwindow.h"
 
 #include <QDateTime>
+#include <QMessageBox>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
+    , m_chatServer(new ChatServer(this))
 {
     ui->setupUi(this);
     setWindowTitle(QStringLiteral("多线程聊天室服务器 - 李伟煌 (2024414290417)"));
     applyStyles();
     updateServerStatusUi(false);
-    logMessage(QStringLiteral("服务器界面初始化完成，请点击“启动服务器”开始监听。"));
+
+    connect(m_chatServer, &ChatServer::logMessage,
+            this, &MainWindow::logMessage, Qt::QueuedConnection);
+    connect(m_chatServer, &ChatServer::onlineUsersChanged,
+            this, &MainWindow::onOnlineUsersChanged, Qt::QueuedConnection);
+    connect(m_chatServer, &ChatServer::activeThreadCountChanged,
+            this, &MainWindow::onActiveThreadCountChanged, Qt::QueuedConnection);
+
+    logMessage(QStringLiteral("服务器就绪，点击“启动服务器”开始监听。"));
 }
 
 MainWindow::~MainWindow()
 {
+    if (m_chatServer) {
+        m_chatServer->stopServer();
+    }
     delete ui;
 }
 
@@ -118,12 +132,37 @@ void MainWindow::logMessage(const QString &msg)
 
 void MainWindow::on_startStopButton_clicked()
 {
-    updateServerStatusUi(!m_serverRunning);
-    logMessage(m_serverRunning ? QStringLiteral("请求启动服务器（待接入网络模块）")
-                               : QStringLiteral("请求停止服务器（待接入网络模块）"));
+    if (m_serverRunning) {
+        m_chatServer->stopServer();
+        updateServerStatusUi(false);
+        logMessage(QStringLiteral("服务器已完全停止。"));
+    } else {
+        const quint16 port = static_cast<quint16>(ui->portSpinBox->value());
+        if (!m_chatServer->startServer(port)) {
+            QMessageBox::critical(this, QStringLiteral("启动失败"),
+                                  QStringLiteral("无法监听端口 %1：%2")
+                                      .arg(port)
+                                      .arg(m_chatServer->errorString()));
+            updateServerStatusUi(false);
+            return;
+        }
+        updateServerStatusUi(true);
+    }
 }
 
 void MainWindow::on_clearLogButton_clicked()
 {
     ui->logEditor->clear();
+}
+
+void MainWindow::onOnlineUsersChanged(const QStringList &users)
+{
+    ui->userListWidget->clear();
+    ui->userListWidget->addItems(users);
+    ui->onlineCountLabel->setText(QStringLiteral("在线人数：%1").arg(users.size()));
+}
+
+void MainWindow::onActiveThreadCountChanged(int count)
+{
+    ui->threadCountLabel->setText(QStringLiteral("活跃线程：%1").arg(count));
 }

@@ -3,6 +3,10 @@ set(SERVER_SOURCES
     mainwindow.cpp
     mainwindow.h
     mainwindow.ui
+    chatserver.cpp
+    chatserver.h
+    serverworker.cpp
+    serverworker.h
 )
 
 if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)
