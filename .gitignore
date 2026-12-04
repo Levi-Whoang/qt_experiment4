@@ -1,0 +1,19 @@
+# Build & IDE artifacts
+build/
+**/build/
+**/.qtcreator/
+*.user
+*.user.*
+*.autosave
+CMakeUserPresets.json
+
+# Office temp lock files
+~$*
+
+# Compiled binaries & objects
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+*.ilk
