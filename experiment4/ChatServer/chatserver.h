@@ -48,9 +48,11 @@ private:
     void unregisterWorker(quint64 clientId);
     void sendJsonToClient(quint64 clientId, const QJsonObject &docObj);
     void broadcast(const QJsonObject &message, quint64 excludeClientId = 0);
+    void broadcastUserList();
     QStringList currentOnlineUsersLocked() const;
     void handleLoginRequest(quint64 clientId, const QJsonObject &docObj);
     void handlePublicMessage(quint64 clientId, const QJsonObject &docObj);
+    void handlePrivateMessage(quint64 clientId, const QJsonObject &docObj);
 
     QThreadPool m_threadPool;
     QSemaphore m_connectionSemaphore;
@@ -58,6 +60,7 @@ private:
     QHash<quint64, ClientEntry> m_clients;
     QAtomicInteger<quint64> m_nextClientId{0};
     QAtomicInteger<int> m_activeWorkers{0};
+    QAtomicInteger<bool> m_stopping{false};
 };
 
 #endif // CHATSERVER_H

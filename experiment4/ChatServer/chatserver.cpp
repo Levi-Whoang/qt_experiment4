@@ -68,6 +68,7 @@ bool ChatServer::startServer(quint16 port)
         return true;
     }
 
+    m_stopping.storeRelaxed(false);
     if (!listen(QHostAddress::Any, port)) {
         emit logMessage(QStringLiteral("启动服务器失败（端口 %1）：%2").arg(port).arg(errorString()));
         return false;
@@ -81,6 +82,7 @@ bool ChatServer::startServer(quint16 port)
 
 void ChatServer::stopServer()
 {
+    m_stopping.storeRelaxed(true);
     if (isListening()) {
         close();
         emit logMessage(QStringLiteral("服务器已停止监听，正在断开所有在线客户端..."));
@@ -114,6 +116,14 @@ int ChatServer::activeWorkerCount() const
 
 void ChatServer::incomingConnection(qintptr socketDescriptor)
 {
+    if (m_stopping.loadRelaxed()) {
+        QTcpSocket tempSocket;
+        if (tempSocket.setSocketDescriptor(socketDescriptor)) {
+            tempSocket.disconnectFromHost();
+        }
+        return;
+    }
+
     if (!m_connectionSemaphore.tryAcquire(1)) {
         emit logMessage(QStringLiteral("已达到最大并发连接数上限(%1)，拒绝新连接。").arg(kMaxClients));
         QTcpSocket tempSocket;
@@ -140,15 +150,32 @@ void ChatServer::registerWorker(quint64 clientId, ServerWorker *worker)
 
 void ChatServer::unregisterWorker(quint64 clientId)
 {
+    QString departedUser;
     QStringList users;
     {
         QMutexLocker locker(&m_clientsMutex);
-        m_clients.remove(clientId);
+        auto it = m_clients.find(clientId);
+        if (it != m_clients.end()) {
+            departedUser = it.value().userName;
+            m_clients.erase(it);
+        }
         users = currentOnlineUsersLocked();
     }
+
     const int active = qMax(0, m_activeWorkers.fetchAndSubRelaxed(1) - 1);
     emit activeThreadCountChanged(active);
     emit onlineUsersChanged(users);
+
+    if (!departedUser.isEmpty() && !m_stopping.loadRelaxed()) {
+        emit logMessage(QStringLiteral("用户 %1 已离开聊天室，同步最新在线列表（当前在线：%2）")
+                            .arg(departedUser)
+                            .arg(users.size()));
+        QJsonObject leftNotice;
+        leftNotice[QStringLiteral("type")] = QStringLiteral("userdisconnected");
+        leftNotice[QStringLiteral("username")] = departedUser;
+        broadcast(leftNotice);
+        broadcastUserList();
+    }
 }
 
 void ChatServer::sendJsonToClient(quint64 clientId, const QJsonObject &docObj)
@@ -198,6 +225,42 @@ void ChatServer::broadcast(const QJsonObject &message, quint64 excludeClientId)
     }
 }
 
+void ChatServer::broadcastUserList()
+{
+    QList<QPair<QString, QJsonObject>> payloads;
+    {
+        QMutexLocker locker(&m_clientsMutex);
+        const QStringList allUsers = currentOnlineUsersLocked();
+        for (auto it = m_clients.cbegin(); it != m_clients.cend(); ++it) {
+            if (!it.value().worker || it.value().userName.isEmpty()) {
+                continue;
+            }
+            QJsonArray arr;
+            for (const QString &u : allUsers) {
+                if (u == it.value().userName) {
+                    arr.append(u + QLatin1Char('*'));
+                } else {
+                    arr.append(u);
+                }
+            }
+            QJsonObject userListMsg;
+            userListMsg[QStringLiteral("type")] = QStringLiteral("userlist");
+            userListMsg[QStringLiteral("userlist")] = arr;
+
+            QMetaObject::invokeMethod(it.value().worker, "sendJson",
+                                      Qt::QueuedConnection,
+                                      Q_ARG(QJsonObject, userListMsg));
+            payloads.append({it.value().userName, userListMsg});
+        }
+    }
+
+    for (const auto &entry : payloads) {
+        emit logMessage(QStringLiteral("Sending to %1 - %2")
+                            .arg(entry.first,
+                                 QString::fromUtf8(QJsonDocument(entry.second).toJson(QJsonDocument::Compact))));
+    }
+}
+
 QStringList ChatServer::currentOnlineUsersLocked() const
 {
     QStringList users;
@@ -220,6 +283,8 @@ void ChatServer::handleJsonReceived(quint64 clientId, const QJsonObject &docObj)
         handleLoginRequest(clientId, docObj);
     } else if (type == QLatin1String("message")) {
         handlePublicMessage(clientId, docObj);
+    } else if (type == QLatin1String("private")) {
+        handlePrivateMessage(clientId, docObj);
     } else {
         QJsonObject err;
         err[QStringLiteral("type")] = QStringLiteral("error");
@@ -288,6 +353,7 @@ void ChatServer::handleLoginRequest(quint64 clientId, const QJsonObject &docObj)
     joinNotice[QStringLiteral("username")] = requestedName;
     emit logMessage(QStringLiteral("broadcast received (newuser: %1)").arg(requestedName));
     broadcast(joinNotice, clientId);
+    broadcastUserList();
 }
 
 void ChatServer::handlePublicMessage(quint64 clientId, const QJsonObject &docObj)
@@ -323,7 +389,66 @@ void ChatServer::handlePublicMessage(quint64 clientId, const QJsonObject &docObj
     broadcast(message);
 }
 
+void ChatServer::handlePrivateMessage(quint64 clientId, const QJsonObject &docObj)
+{
+    const QString targetName = docObj.value(QStringLiteral("target")).toString().trimmed();
+    const QString text = docObj.value(QStringLiteral("text")).toString().trimmed();
+    if (targetName.isEmpty() || text.isEmpty()) {
+        return;
+    }
+
+    QString senderName;
+    quint64 targetClientId = 0;
+    {
+        QMutexLocker locker(&m_clientsMutex);
+        auto selfIt = m_clients.find(clientId);
+        if (selfIt != m_clients.end()) {
+            senderName = selfIt.value().userName;
+        }
+        for (auto it = m_clients.cbegin(); it != m_clients.cend(); ++it) {
+            if (it.value().userName == targetName) {
+                targetClientId = it.key();
+                break;
+            }
+        }
+    }
+
+    if (senderName.isEmpty()) {
+        QJsonObject err;
+        err[QStringLiteral("type")] = QStringLiteral("error");
+        err[QStringLiteral("reason")] = QStringLiteral("请先登录后再发送私聊消息。");
+        sendJsonToClient(clientId, err);
+        return;
+    }
+
+    if (targetName == senderName) {
+        QJsonObject err;
+        err[QStringLiteral("type")] = QStringLiteral("error");
+        err[QStringLiteral("reason")] = QStringLiteral("不能给自己发送私聊消息。");
+        sendJsonToClient(clientId, err);
+        return;
+    }
+
+    if (targetClientId == 0) {
+        QJsonObject err;
+        err[QStringLiteral("type")] = QStringLiteral("error");
+        err[QStringLiteral("reason")] = QStringLiteral("目标用户“%1”当前不在线。").arg(targetName);
+        sendJsonToClient(clientId, err);
+        return;
+    }
+
+    QJsonObject privMsg;
+    privMsg[QStringLiteral("type")] = QStringLiteral("private");
+    privMsg[QStringLiteral("sender")] = senderName;
+    privMsg[QStringLiteral("target")] = targetName;
+    privMsg[QStringLiteral("text")] = text;
+
+    emit logMessage(QStringLiteral("Private relay: %1 -> %2").arg(senderName, targetName));
+    sendJsonToClient(targetClientId, privMsg);
+    sendJsonToClient(clientId, privMsg);
+}
+
 void ChatServer::handleClientDisconnected(quint64 clientId)
 {
-    emit logMessage(QStringLiteral("[客户端#%1] 会话已结束。").arg(clientId));
+    emit logMessage(QStringLiteral("[客户端#%1] 断开信号已处理。").arg(clientId));
 }

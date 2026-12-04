@@ -2,7 +2,9 @@
 #define MAINWINDOW_H
 
 #include <QJsonObject>
+#include <QListWidgetItem>
 #include <QMainWindow>
+#include <QStringList>
 
 class ChatClient;
 
@@ -24,6 +26,7 @@ private slots:
     void on_loginButton_clicked();
     void on_sayButton_clicked();
     void on_logoutButton_clicked();
+    void onUserItemDoubleClicked(QListWidgetItem *item);
 
     void onConnectedToServer();
     void onDisconnectedFromServer();
@@ -35,6 +38,8 @@ private:
     void setLoginBusy(bool busy, const QString &hint = QString());
     void appendSystemMessage(const QString &text, const QString &color = QStringLiteral("#607d8b"));
     void appendChatMessage(const QString &sender, const QString &text);
+    void appendPrivateMessage(const QString &sender, const QString &target, const QString &text);
+    void updateUserList(const QStringList &users);
 
     Ui::MainWindow *ui;
     ChatClient *m_chatClient = nullptr;
