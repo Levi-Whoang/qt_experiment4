@@ -3,6 +3,8 @@ set(CLIENT_SOURCES
     mainwindow.cpp
     mainwindow.h
     mainwindow.ui
+    chatclient.cpp
+    chatclient.h
 )
 
 if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)

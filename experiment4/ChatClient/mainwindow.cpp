@@ -1,11 +1,15 @@
 #include "mainwindow.h"
+#include "chatclient.h"
 #include "ui_mainwindow.h"
 
+#include <QDateTime>
+#include <QJsonDocument>
 #include <QMessageBox>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
+    , m_chatClient(new ChatClient(this))
 {
     ui->setupUi(this);
     setWindowTitle(QStringLiteral("李伟煌的聊天室 (2024414290417)"));
@@ -15,10 +19,17 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(ui->sayLineEdit, &QLineEdit::returnPressed, this, &MainWindow::on_sayButton_clicked);
     connect(ui->usernameEdit, &QLineEdit::returnPressed, this, &MainWindow::on_loginButton_clicked);
+
+    connect(m_chatClient, &ChatClient::connected, this, &MainWindow::onConnectedToServer);
+    connect(m_chatClient, &ChatClient::disconnected, this, &MainWindow::onDisconnectedFromServer);
+    connect(m_chatClient, &ChatClient::jsonReceived, this, &MainWindow::onJsonReceived);
+    connect(m_chatClient, &ChatClient::errorOccurred, this, &MainWindow::onConnectionError);
 }
 
 MainWindow::~MainWindow()
 {
+    m_manualLogout = true;
+    m_chatClient->disconnectFromHost();
     delete ui;
 }
 
@@ -93,29 +104,103 @@ void MainWindow::applyStyles()
     )");
 }
 
+void MainWindow::setLoginBusy(bool busy, const QString &hint)
+{
+    ui->loginButton->setEnabled(!busy);
+    ui->serverEdit->setEnabled(!busy);
+    ui->portSpinBox->setEnabled(!busy);
+    ui->usernameEdit->setEnabled(!busy);
+    ui->loginButton->setText(busy ? QStringLiteral("连接中...") : QStringLiteral("登录聊天室"));
+    ui->loginStatusLabel->setText(hint);
+}
+
 void MainWindow::on_loginButton_clicked()
 {
+    const QString host = ui->serverEdit->text().trimmed();
     const QString user = ui->usernameEdit->text().trimmed();
+    const quint16 port = static_cast<quint16>(ui->portSpinBox->value());
+
+    if (host.isEmpty()) {
+        ui->loginStatusLabel->setText(QStringLiteral("请输入服务器 IP 地址。"));
+        return;
+    }
     if (user.isEmpty()) {
         ui->loginStatusLabel->setText(QStringLiteral("请输入昵称后再登录。"));
         return;
     }
-    ui->loginStatusLabel->clear();
-    ui->stackedWidget->setCurrentWidget(ui->chatPage);
-    ui->roomTextEdit->append(QStringLiteral("[提示] 界面原型切换至聊天页，昵称：%1").arg(user));
+    if (user.contains('*')) {
+        ui->loginStatusLabel->setText(QStringLiteral("昵称不能包含字符 '*'。"));
+        return;
+    }
+
+    m_manualLogout = false;
+    m_currentUser = user;
+    setLoginBusy(true, QStringLiteral("正在连接 %1:%2 ...").arg(host).arg(port));
+    m_chatClient->connectToServer(host, port);
 }
 
 void MainWindow::on_sayButton_clicked()
 {
     const QString text = ui->sayLineEdit->text().trimmed();
-    if (text.isEmpty()) {
+    if (text.isEmpty() || !m_chatClient->isConnected()) {
         return;
     }
-    ui->roomTextEdit->append(QStringLiteral("我: %1").arg(text));
+
+    const QString target = ui->targetComboBox->currentData().toString();
+    if (target.isEmpty()) {
+        m_chatClient->sendMessage(text);
+    } else {
+        m_chatClient->sendPrivateMessage(target, text);
+    }
     ui->sayLineEdit->clear();
 }
 
 void MainWindow::on_logoutButton_clicked()
 {
+    m_manualLogout = true;
+    m_chatClient->disconnectFromHost();
     ui->stackedWidget->setCurrentWidget(ui->loginPage);
+    setLoginBusy(false, QStringLiteral("已主动退出聊天室。"));
+}
+
+void MainWindow::onConnectedToServer()
+{
+    m_chatClient->sendLogin(m_currentUser);
+}
+
+void MainWindow::onDisconnectedFromServer()
+{
+    const bool wasInChat = (ui->stackedWidget->currentWidget() == ui->chatPage);
+    ui->stackedWidget->setCurrentWidget(ui->loginPage);
+    ui->userListWidget->clear();
+    ui->targetComboBox->clear();
+    ui->targetComboBox->addItem(QStringLiteral("所有人 (群聊)"), QString());
+
+    if (m_manualLogout) {
+        setLoginBusy(false, QStringLiteral("已退出聊天室。"));
+    } else {
+        setLoginBusy(false, QStringLiteral("与服务器的连接已断开，请重新登录。"));
+        if (wasInChat) {
+            QMessageBox::warning(this, QStringLiteral("连接断开"),
+                                 QStringLiteral("与服务器的连接已断开，已返回登录界面。"));
+        }
+    }
+}
+
+void MainWindow::onJsonReceived(const QJsonObject &docObj)
+{
+    const QString compact = QString::fromUtf8(QJsonDocument(docObj).toJson(QJsonDocument::Compact));
+    ui->roomTextEdit->append(QStringLiteral("[收到数据包] %1").arg(compact));
+}
+
+void MainWindow::onConnectionError(const QString &reason)
+{
+    if (m_manualLogout) {
+        return;
+    }
+    setLoginBusy(false, reason);
+    if (ui->stackedWidget->currentWidget() == ui->chatPage) {
+        ui->stackedWidget->setCurrentWidget(ui->loginPage);
+        QMessageBox::warning(this, QStringLiteral("网络异常"), reason);
+    }
 }
