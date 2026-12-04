@@ -38,6 +38,10 @@ void MainWindow::applyStyles()
     setStyleSheet(R"(
         QMainWindow {
             background-color: #f4f6f9;
+            color: #1f2328;
+        }
+        QLabel {
+            color: #1f2328;
         }
         QLabel#bannerLabel {
             background-color: #009688;
@@ -73,6 +77,7 @@ void MainWindow::applyStyles()
             border: 1px solid #d0d7de;
             border-radius: 4px;
             background-color: #fafbfc;
+            color: #1f2328;
             font-size: 13px;
         }
         QPushButton {
@@ -98,6 +103,9 @@ void MainWindow::applyStyles()
             border-radius: 4px;
             padding: 4px 8px;
             background-color: white;
+            color: #1f2328;
+            selection-background-color: #009688;
+            selection-color: white;
         }
     )");
 }

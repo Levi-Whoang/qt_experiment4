@@ -40,6 +40,10 @@ void MainWindow::applyStyles()
     setStyleSheet(R"(
         QMainWindow {
             background-color: #f4f6f9;
+            color: #1f2328;
+        }
+        QLabel {
+            color: #1f2328;
         }
         QLabel#titleLabel {
             background-color: #00a878;
@@ -59,13 +63,23 @@ void MainWindow::applyStyles()
             border-radius: 5px;
             padding: 6px 10px;
             background-color: white;
+            color: #1f2328;
+            selection-background-color: #00a878;
+            selection-color: white;
             font-size: 13px;
+        }
+        QComboBox QAbstractItemView {
+            background-color: white;
+            color: #1f2328;
+            selection-background-color: #00a878;
+            selection-color: white;
         }
         QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
             border: 1.5px solid #00a878;
         }
         QTextBrowser#roomTextEdit {
             background-color: white;
+            color: #1f2328;
             border: 1px solid #cfd8dc;
             border-radius: 6px;
             padding: 8px;
@@ -73,6 +87,7 @@ void MainWindow::applyStyles()
         }
         QListWidget#userListWidget {
             background-color: white;
+            color: #1f2328;
             border: 1px solid #cfd8dc;
             border-radius: 6px;
             padding: 4px;
