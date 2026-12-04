@@ -33,6 +33,8 @@ private slots:
 private:
     void applyStyles();
     void setLoginBusy(bool busy, const QString &hint = QString());
+    void appendSystemMessage(const QString &text, const QString &color = QStringLiteral("#607d8b"));
+    void appendChatMessage(const QString &sender, const QString &text);
 
     Ui::MainWindow *ui;
     ChatClient *m_chatClient = nullptr;

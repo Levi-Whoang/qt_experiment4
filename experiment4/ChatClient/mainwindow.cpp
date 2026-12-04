@@ -3,7 +3,6 @@
 #include "ui_mainwindow.h"
 
 #include <QDateTime>
-#include <QJsonDocument>
 #include <QMessageBox>
 
 MainWindow::MainWindow(QWidget *parent)
@@ -114,6 +113,26 @@ void MainWindow::setLoginBusy(bool busy, const QString &hint)
     ui->loginStatusLabel->setText(hint);
 }
 
+void MainWindow::appendSystemMessage(const QString &text, const QString &color)
+{
+    const QString timeStr = QDateTime::currentDateTime().toString("HH:mm:ss");
+    ui->roomTextEdit->append(
+        QStringLiteral("<span style='color:#90a4ae;'>[%1]</span> "
+                       "<span style='color:%2; font-style:italic;'>[系统] %3</span>")
+            .arg(timeStr, color, text.toHtmlEscaped()));
+}
+
+void MainWindow::appendChatMessage(const QString &sender, const QString &text)
+{
+    const QString timeStr = QDateTime::currentDateTime().toString("HH:mm:ss");
+    const bool isSelf = (sender == m_currentUser);
+    const QString nameColor = isSelf ? QStringLiteral("#00897b") : QStringLiteral("#1565c0");
+    ui->roomTextEdit->append(
+        QStringLiteral("<span style='color:#90a4ae;'>[%1]</span> "
+                       "<b style='color:%2;'>%3</b>: %4")
+            .arg(timeStr, nameColor, sender.toHtmlEscaped(), text.toHtmlEscaped()));
+}
+
 void MainWindow::on_loginButton_clicked()
 {
     const QString host = ui->serverEdit->text().trimmed();
@@ -175,6 +194,7 @@ void MainWindow::onDisconnectedFromServer()
     ui->userListWidget->clear();
     ui->targetComboBox->clear();
     ui->targetComboBox->addItem(QStringLiteral("所有人 (群聊)"), QString());
+    setWindowTitle(QStringLiteral("李伟煌的聊天室 (2024414290417)"));
 
     if (m_manualLogout) {
         setLoginBusy(false, QStringLiteral("已退出聊天室。"));
@@ -189,8 +209,35 @@ void MainWindow::onDisconnectedFromServer()
 
 void MainWindow::onJsonReceived(const QJsonObject &docObj)
 {
-    const QString compact = QString::fromUtf8(QJsonDocument(docObj).toJson(QJsonDocument::Compact));
-    ui->roomTextEdit->append(QStringLiteral("[收到数据包] %1").arg(compact));
+    const QString type = docObj.value(QStringLiteral("type")).toString();
+    if (type == QLatin1String("login")) {
+        const bool ok = docObj.value(QStringLiteral("success")).toBool();
+        if (ok) {
+            ui->roomTextEdit->clear();
+            ui->stackedWidget->setCurrentWidget(ui->chatPage);
+            setLoginBusy(false);
+            setWindowTitle(QStringLiteral("李伟煌的聊天室 (2024414290417) - %1").arg(m_currentUser));
+            appendSystemMessage(QStringLiteral("欢迎 %1 加入聊天室！").arg(m_currentUser), QStringLiteral("#2e7d32"));
+            ui->sayLineEdit->setFocus();
+        } else {
+            const QString reason = docObj.value(QStringLiteral("reason")).toString(QStringLiteral("登录失败。"));
+            m_manualLogout = true;
+            m_chatClient->disconnectFromHost();
+            setLoginBusy(false, reason);
+        }
+    } else if (type == QLatin1String("message")) {
+        const QString sender = docObj.value(QStringLiteral("sender")).toString();
+        const QString text = docObj.value(QStringLiteral("text")).toString();
+        appendChatMessage(sender, text);
+    } else if (type == QLatin1String("newuser")) {
+        const QString username = docObj.value(QStringLiteral("username")).toString();
+        if (!username.isEmpty()) {
+            appendSystemMessage(QStringLiteral("%1 加入了聊天室。").arg(username), QStringLiteral("#2e7d32"));
+        }
+    } else if (type == QLatin1String("error")) {
+        const QString reason = docObj.value(QStringLiteral("reason")).toString();
+        appendSystemMessage(reason, QStringLiteral("#d32f2f"));
+    }
 }
 
 void MainWindow::onConnectionError(const QString &reason)

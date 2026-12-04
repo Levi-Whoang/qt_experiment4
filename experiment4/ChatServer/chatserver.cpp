@@ -2,6 +2,7 @@
 #include "serverworker.h"
 
 #include <QEventLoop>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QMutexLocker>
@@ -152,27 +153,48 @@ void ChatServer::unregisterWorker(quint64 clientId)
 
 void ChatServer::sendJsonToClient(quint64 clientId, const QJsonObject &docObj)
 {
-    QMutexLocker locker(&m_clientsMutex);
-    auto it = m_clients.find(clientId);
-    if (it != m_clients.end() && it.value().worker) {
-        QMetaObject::invokeMethod(it.value().worker, "sendJson",
-                                  Qt::QueuedConnection,
-                                  Q_ARG(QJsonObject, docObj));
+    QString targetName;
+    {
+        QMutexLocker locker(&m_clientsMutex);
+        auto it = m_clients.find(clientId);
+        if (it != m_clients.end() && it.value().worker) {
+            targetName = it.value().userName.isEmpty()
+                             ? QStringLiteral("#%1").arg(clientId)
+                             : it.value().userName;
+            QMetaObject::invokeMethod(it.value().worker, "sendJson",
+                                      Qt::QueuedConnection,
+                                      Q_ARG(QJsonObject, docObj));
+        }
+    }
+
+    if (!targetName.isEmpty()) {
+        emit logMessage(QStringLiteral("Sending to %1 - %2")
+                            .arg(targetName,
+                                 QString::fromUtf8(QJsonDocument(docObj).toJson(QJsonDocument::Compact))));
     }
 }
 
 void ChatServer::broadcast(const QJsonObject &message, quint64 excludeClientId)
 {
-    QMutexLocker locker(&m_clientsMutex);
-    for (auto it = m_clients.cbegin(); it != m_clients.cend(); ++it) {
-        if (it.key() == excludeClientId) {
-            continue;
+    QStringList sentTargets;
+    {
+        QMutexLocker locker(&m_clientsMutex);
+        for (auto it = m_clients.cbegin(); it != m_clients.cend(); ++it) {
+            if (it.key() == excludeClientId) {
+                continue;
+            }
+            if (it.value().worker && !it.value().userName.isEmpty()) {
+                QMetaObject::invokeMethod(it.value().worker, "sendJson",
+                                          Qt::QueuedConnection,
+                                          Q_ARG(QJsonObject, message));
+                sentTargets.append(it.value().userName);
+            }
         }
-        if (it.value().worker && !it.value().userName.isEmpty()) {
-            QMetaObject::invokeMethod(it.value().worker, "sendJson",
-                                      Qt::QueuedConnection,
-                                      Q_ARG(QJsonObject, message));
-        }
+    }
+
+    const QString compact = QString::fromUtf8(QJsonDocument(message).toJson(QJsonDocument::Compact));
+    for (const QString &name : sentTargets) {
+        emit logMessage(QStringLiteral("Sending to %1 - %2").arg(name, compact));
     }
 }
 
@@ -191,7 +213,114 @@ QStringList ChatServer::currentOnlineUsersLocked() const
 void ChatServer::handleJsonReceived(quint64 clientId, const QJsonObject &docObj)
 {
     const QString compact = QString::fromUtf8(QJsonDocument(docObj).toJson(QJsonDocument::Compact));
-    emit logMessage(QStringLiteral("[客户端#%1] 收到 JSON: %2").arg(clientId).arg(compact));
+    emit logMessage(QStringLiteral("JSON received [#%1]: %2").arg(clientId).arg(compact));
+
+    const QString type = docObj.value(QStringLiteral("type")).toString();
+    if (type == QLatin1String("login")) {
+        handleLoginRequest(clientId, docObj);
+    } else if (type == QLatin1String("message")) {
+        handlePublicMessage(clientId, docObj);
+    } else {
+        QJsonObject err;
+        err[QStringLiteral("type")] = QStringLiteral("error");
+        err[QStringLiteral("reason")] = QStringLiteral("不支持的消息类型: %1").arg(type);
+        sendJsonToClient(clientId, err);
+    }
+}
+
+void ChatServer::handleLoginRequest(quint64 clientId, const QJsonObject &docObj)
+{
+    const QString requestedName = docObj.value(QStringLiteral("text")).toString().trimmed();
+    if (requestedName.isEmpty() || requestedName.contains('*')) {
+        QJsonObject resp;
+        resp[QStringLiteral("type")] = QStringLiteral("login");
+        resp[QStringLiteral("success")] = false;
+        resp[QStringLiteral("reason")] = QStringLiteral("昵称不能为空且不能包含 '*'。");
+        sendJsonToClient(clientId, resp);
+        return;
+    }
+
+    QStringList users;
+    bool duplicate = false;
+    bool found = false;
+    {
+        QMutexLocker locker(&m_clientsMutex);
+        for (auto it = m_clients.cbegin(); it != m_clients.cend(); ++it) {
+            if (it.key() != clientId && it.value().userName.compare(requestedName, Qt::CaseInsensitive) == 0) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            auto selfIt = m_clients.find(clientId);
+            if (selfIt != m_clients.end()) {
+                selfIt.value().userName = requestedName;
+                found = true;
+                users = currentOnlineUsersLocked();
+            }
+        }
+    }
+
+    if (duplicate) {
+        QJsonObject resp;
+        resp[QStringLiteral("type")] = QStringLiteral("login");
+        resp[QStringLiteral("success")] = false;
+        resp[QStringLiteral("reason")] = QStringLiteral("昵称“%1”已被占用，请更换昵称。").arg(requestedName);
+        sendJsonToClient(clientId, resp);
+        emit logMessage(QStringLiteral("[客户端#%1] 登录被拒绝：昵称 %2 已存在。").arg(clientId).arg(requestedName));
+        return;
+    }
+
+    if (!found) {
+        return;
+    }
+
+    emit onlineUsersChanged(users);
+
+    QJsonObject loginOk;
+    loginOk[QStringLiteral("type")] = QStringLiteral("login");
+    loginOk[QStringLiteral("success")] = true;
+    loginOk[QStringLiteral("username")] = requestedName;
+    sendJsonToClient(clientId, loginOk);
+
+    QJsonObject joinNotice;
+    joinNotice[QStringLiteral("type")] = QStringLiteral("newuser");
+    joinNotice[QStringLiteral("username")] = requestedName;
+    emit logMessage(QStringLiteral("broadcast received (newuser: %1)").arg(requestedName));
+    broadcast(joinNotice, clientId);
+}
+
+void ChatServer::handlePublicMessage(quint64 clientId, const QJsonObject &docObj)
+{
+    const QString text = docObj.value(QStringLiteral("text")).toString().trimmed();
+    if (text.isEmpty()) {
+        return;
+    }
+
+    QString senderName;
+    {
+        QMutexLocker locker(&m_clientsMutex);
+        auto it = m_clients.find(clientId);
+        if (it != m_clients.end()) {
+            senderName = it.value().userName;
+        }
+    }
+
+    if (senderName.isEmpty()) {
+        QJsonObject err;
+        err[QStringLiteral("type")] = QStringLiteral("error");
+        err[QStringLiteral("reason")] = QStringLiteral("请先登录后再发送消息。");
+        sendJsonToClient(clientId, err);
+        return;
+    }
+
+    QJsonObject message;
+    message[QStringLiteral("type")] = QStringLiteral("message");
+    message[QStringLiteral("sender")] = senderName;
+    message[QStringLiteral("text")] = text;
+
+    emit logMessage(QStringLiteral("broadcast received (from %1)").arg(senderName));
+    broadcast(message);
 }
 
 void ChatServer::handleClientDisconnected(quint64 clientId)

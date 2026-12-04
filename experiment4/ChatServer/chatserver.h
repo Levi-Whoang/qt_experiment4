@@ -49,6 +49,8 @@ private:
     void sendJsonToClient(quint64 clientId, const QJsonObject &docObj);
     void broadcast(const QJsonObject &message, quint64 excludeClientId = 0);
     QStringList currentOnlineUsersLocked() const;
+    void handleLoginRequest(quint64 clientId, const QJsonObject &docObj);
+    void handlePublicMessage(quint64 clientId, const QJsonObject &docObj);
 
     QThreadPool m_threadPool;
     QSemaphore m_connectionSemaphore;
